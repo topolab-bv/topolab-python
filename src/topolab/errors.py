@@ -239,6 +239,11 @@ def error_from_response(resp) -> TopolabError:
     if sc == 403:
         if _is_advanced_refusal(body):
             return AddonRequiredError(msg, addon=ADVANCED_ADDON, **common)
+        # The code is the contract; the prose match is the fallback for older
+        # servers that send a plain 403.
+        coded = (common["details"] or {}).get("addon") if body.get("code") == "ADDON_REQUIRED" else None
+        if isinstance(coded, str) and coded.strip():
+            return AddonRequiredError(msg, addon=_addon_slug(coded.replace("_", "-")), **common)
         m = _ADDON_RE.search(msg)
         if m:
             return AddonRequiredError(msg, addon=_addon_slug(m.group(1)), **common)
