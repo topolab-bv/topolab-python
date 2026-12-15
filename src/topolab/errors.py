@@ -10,15 +10,32 @@ from typing import Any, Union
 #: when the engine throws a named code, otherwise the numeric HTTP status.
 ErrorCode = Union[str, int]
 
-# Add-on identifiers are hyphenated slugs (api-access, archived-data, …) and the
-# message spells them either as the slug or in prose ("the Archived Data add-on"),
-# so the capture is non-greedy and normalised rather than \w+ (which stops at the
-# hyphen and therefore matched nothing).
+#: The add-on slug of the Advanced tier, reported in ``AddonRequiredError.addon``
+#: for an ``ADVANCED_REQUIRED`` refusal.
+ADVANCED_ADDON = "advanced"
+
+# The Advanced refusal is keyed on the envelope's ``code``, never on its prose:
+# ``ADVANCED_REQUIRED``, or the old ``HIGH_VALUE_DATA_REQUIRED`` (sent as ``code``
+# by older engines and as ``legacyCode`` next to the new one).
+_ADVANCED_CODES = frozenset({"ADVANCED_REQUIRED", "HIGH_VALUE_DATA_REQUIRED"})
+
+# The API-key guards refuse a missing add-on with a plain 403 whose ``code`` is the
+# number 403, so for those the message is the only signal. Add-on identifiers are
+# hyphenated slugs (api-access, archived-data, …) and the message spells them
+# either as the slug or in prose ("the Archived Data add-on"), so the capture is
+# non-greedy and normalised rather than \w+ (which stops at the hyphen and
+# therefore matched nothing).
 _ADDON_RE = re.compile(r"requires the (.+?) add-?on", re.IGNORECASE)
 
 
 def _addon_slug(raw: str) -> str:
-    return raw.strip().lower().replace(" ", "-")
+    slug = raw.strip().lower().replace(" ", "-")
+    # The old name of the Advanced tier is an alias, never reported.
+    return ADVANCED_ADDON if slug == "high-value-data" else slug
+
+
+def _is_advanced_refusal(body: dict) -> bool:
+    return body.get("code") in _ADVANCED_CODES or body.get("legacyCode") in _ADVANCED_CODES
 
 
 class TopolabError(Exception):
@@ -220,6 +237,8 @@ def error_from_response(resp) -> TopolabError:
         return InsufficientCreditsError(msg, required=d.get("required"),
                                         available=d.get("available"), **common)
     if sc == 403:
+        if _is_advanced_refusal(body):
+            return AddonRequiredError(msg, addon=ADVANCED_ADDON, **common)
         m = _ADDON_RE.search(msg)
         if m:
             return AddonRequiredError(msg, addon=_addon_slug(m.group(1)), **common)

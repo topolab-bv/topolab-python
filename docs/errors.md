@@ -110,7 +110,7 @@ Numeric codes that carry `details`:
 
 Other parts of the API use further codes, listed in the
 [SDK conventions](https://github.com/topolab-bv/topolab-sdk-spec/blob/main/conventions.md#known-string-codes):
-`HIGH_VALUE_DATA_REQUIRED` (403, `details.columns` / `details.datasetIds`),
+`ADVANCED_REQUIRED` (403, `details.columns` / `details.datasetIds`; also sent as `legacyCode: "HIGH_VALUE_DATA_REQUIRED"` while old clients migrate),
 `REGENERATE_REQUIRED` (410) and `METADATA_NOT_READABLE` (400) from Data Studio,
 `SSO_REQUIRED` (403) and `SSO_CHECK_UNAVAILABLE` (503) from sign-in, and the
 order add-on and delivery-destination codes. The chat API reports a failed turn
@@ -120,10 +120,18 @@ not call it.
 
 ## Add-on requirements
 
-A 403 whose message names an add-on becomes an `AddonRequiredError`, and
-`.addon` is the normalised hyphenated slug (`api-access`, `gis-access`,
-`archived-data`, `high-value-data`, `sql-access`). Both message shapes the API
-emits normalise to the same value:
+An `ADVANCED_REQUIRED` refusal (in `code`, or the old `HIGH_VALUE_DATA_REQUIRED`
+in `code` or `legacyCode`) is an `AddonRequiredError` with `.addon == "advanced"`,
+whatever its message says; `.details` names the columns and datasets refused.
+Which columns are Advanced comes from the API (the dataset's columns), not from
+this SDK.
+
+The API-key guards refuse a missing add-on with a plain 403 whose `code` is the
+number 403, so for those the message is the only signal: a 403 whose message
+names an add-on becomes an `AddonRequiredError`, and `.addon` is the normalised
+hyphenated slug (`api-access`, `gis-access`, `archived-data`, `sql-access`; an
+old `high-value-data` reads as `advanced`). Both message shapes the API emits
+normalise to the same value:
 
 | Message | `.addon` |
 |---|---|
