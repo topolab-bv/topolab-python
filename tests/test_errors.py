@@ -198,6 +198,27 @@ def test_a_list_message_naming_the_organization_is_a_configuration_error():
     assert err.messages == ["API key is not organization-scoped"]
 
 
+@pytest.mark.parametrize("body", [
+    {"code": "ADVANCED_REQUIRED", "legacyCode": "HIGH_VALUE_DATA_REQUIRED", "message": "This pipeline reads Advanced columns",
+     "details": {"columns": ["email"], "datasetIds": ["d1"]}},
+    {"code": "ADVANCED_REQUIRED", "message": "x"},
+    {"code": "HIGH_VALUE_DATA_REQUIRED", "message": "x"},
+    {"code": 403, "legacyCode": "HIGH_VALUE_DATA_REQUIRED", "message": "x"},
+    {"code": 403, "message": "This endpoint requires the high-value-data add-on"},
+])
+def test_the_advanced_refusal_is_keyed_on_its_code_and_names_advanced(body):
+    err = error_from_response(FakeResp(403, body))
+    assert isinstance(err, AddonRequiredError)
+    assert err.addon == "advanced"
+
+
+def test_addon_required_code_takes_the_addon_from_details_and_ignores_the_message():
+    err = error_from_response(FakeResp(403, {"code": "ADDON_REQUIRED", "message": "nothing useful here",
+                                             "details": {"addon": "api_access"}}))
+    assert isinstance(err, AddonRequiredError)
+    assert err.addon == "api-access"
+
+
 def test_a_list_message_on_a_403_still_finds_the_addon():
     err = error_from_response(FakeResp(403, {"code": 403, "message": ["This endpoint requires the api-access add-on"]}))
     assert isinstance(err, AddonRequiredError)
