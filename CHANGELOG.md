@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- **Breaking: coordinate rows are flat.** `coordinates()` follows the API's new
+  row: each `CoordinateRow` is the free sample's row for your tier plus the
+  record's `id`. The dataset's columns are extra fields on the row (`row.city`,
+  was `row.metadata["city"]`; all of them in `row.model_extra`). `latitude` and
+  `longitude` are floats or `None` (were decimal strings), `geo_type` is the
+  served geometry's type (`"POINT"`) and `geometry` is a GeoJSON Point (was
+  `location`). `metadata` and `location` are gone, and `id` is required.
+  `model_dump()` returns the row in the API's column order. Needs an API that
+  serves flat rows; pre-1.0, so this is a minor release.
 - The API-key add-on refusal `ADDON_REQUIRED` (403) is recognised by its code: the add-on is read from `details.addon` (`api_access` reads as `api-access`) and the message is ignored. The message match stays only as a fallback for older servers and goes when the server always sends the code.
 - The Advanced refusal is recognised by the error envelope's `code`
   (`ADVANCED_REQUIRED`, or the old `HIGH_VALUE_DATA_REQUIRED` in `code` or
