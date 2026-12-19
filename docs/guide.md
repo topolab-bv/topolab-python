@@ -153,7 +153,7 @@ to the file: `download()` asks for the current month's file as it is
 minutes and is a URL on the API itself, so it is opened with your API key. The
 key is sent only when the link's origin (scheme, host and port) is the client's
 `base_url`; a link to any other host, or a redirect to one, is fetched without
-it. A refused link raises a typed error whose `code` is `LINK_WRONG_CALLER`,
+it, and so is every later hop once a redirect has left the API's origin. A refused link raises a typed error whose `code` is `LINK_WRONG_CALLER`,
 `LINK_NOT_CHARGED` (403), `LINK_NOT_FOUND` (404) or `LINK_EXPIRED` (410); ask
 again for a new link.
 

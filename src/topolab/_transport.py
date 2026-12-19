@@ -49,11 +49,20 @@ class Transport:
         return dict(headers={"User-Agent": self._headers["User-Agent"]},
                     timeout=self._timeout, proxy=self._proxy, follow_redirects=True)
 
-    def _with_key(self, req: httpx.Request) -> None:
-        if self._same_origin(req.url):
-            req.headers["X-API-Key"] = self._headers["X-API-Key"]
-        else:
-            req.headers.pop("X-API-Key", None)
+    def _key_hook(self):
+        """A request hook for one link fetch. It sends the key only to the API's
+        origin, and only until a hop has left it: after that no hop carries the
+        key, even one that comes back to the API's origin."""
+        left = False
+
+        def hook(req: httpx.Request) -> None:
+            nonlocal left
+            if not left and self._same_origin(req.url):
+                req.headers["X-API-Key"] = self._headers["X-API-Key"]
+            else:
+                left = True
+                req.headers.pop("X-API-Key", None)
+        return hook
 
     def _link_error(self, resp: httpx.Response) -> TopolabError:
         # An answer from the API itself (LINK_EXPIRED, LINK_NOT_FOUND, ...) keeps
@@ -106,10 +115,11 @@ class Transport:
     def fetch_signed_to_file(self, url: str, dest) -> None:
         """Stream a download link to `dest`. The API key is sent only to the API's own origin."""
         url = self._signed_url(url)
+        with_key = self._key_hook()
         with _SIGNED_QUERIES.hiding() as hide, \
                 httpx.Client(**self._link_client_kwargs(),
                              event_hooks={"request": [lambda req: hide(str(req.url)),
-                                                      self._with_key]}) as client:
+                                                      with_key]}) as client:
             hide(url)
             self._stream_with(client, url, dest, self._link_error, secret_url=url)
 
@@ -190,10 +200,11 @@ class Transport:
     async def afetch_signed_to_file(self, url: str, dest) -> None:
         """Async twin of :meth:`fetch_signed_to_file`."""
         url = self._signed_url(url)
+        with_key = self._key_hook()
         with _SIGNED_QUERIES.hiding() as hide:
             async def on_request(req: httpx.Request) -> None:
                 hide(str(req.url))
-                self._with_key(req)
+                with_key(req)
 
             async with httpx.AsyncClient(**self._link_client_kwargs(),
                                          event_hooks={"request": [on_request]}) as client:

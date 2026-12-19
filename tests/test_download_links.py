@@ -818,3 +818,19 @@ async def test_async_link_on_the_api_origin_carries_the_key_and_410_is_typed(tmp
         with pytest.raises(TopolabError) as err:
             await tl.dataset(TABLE).download(str(tmp_path / "y.csv"), format="csv")
     assert err.value.code == "LINK_EXPIRED" and err.value.status == 410
+
+
+def test_a_redirect_that_leaves_the_api_origin_and_comes_back_carries_no_key_on_the_last_hop(
+        tmp_path, waits, respx_mock):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=OWN_URL)))
+    own = own_route(respx_mock).mock(side_effect=[
+        httpx.Response(302, headers={"location": SIGNED_URL}),
+        httpx.Response(200, content=LINK_CSV)])
+    signed_route(respx_mock).mock(return_value=httpx.Response(
+        302, headers={"location": f"{BASE}{OWN_PATH}?back=1"}))
+
+    client().dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+
+    first, last = [c.request for c in own.calls]
+    assert first.headers["x-api-key"] == "tlb_test_key"
+    assert "x-api-key" not in last.headers
