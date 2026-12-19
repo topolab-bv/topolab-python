@@ -1,8 +1,12 @@
 """Downloads through the link route, with a per-call fallback to the old routes.
 
 `POST /v1/dataset/{table}/exports` answers 200 with a short-lived signed URL to
-a ready file, or 202 while the file is being prepared. The signed URL is
-fetched with a separate HTTP client that never sends the API key.
+a ready file, or 202 while the file is being prepared. The link is a URL on the
+API itself, so it is fetched with the same `X-API-Key` header, and only when the
+link's origin is the API base URL's: a link to any other host is fetched without
+the key. A link lives 10 minutes; `LINK_WRONG_CALLER` (403), `LINK_NOT_FOUND`
+(404), `LINK_EXPIRED` (410) and `LINK_NOT_CHARGED` (403) come back as typed
+errors with that code.
 
 A server without the link route answers it with 404 (or 405). The call then
 goes to the old route (`GET .../files/{format}` or
