@@ -36,13 +36,40 @@ class Transport:
         self._async: httpx.AsyncClient | None = None
         self._proxy = proxy_url
 
-    # --- signed links ---
-    def _signed_client_kwargs(self) -> dict:
-        # A signed link carries its own authorisation. The client that fetches
-        # it is a separate one with only the User-Agent, so the API key never
-        # leaves for the storage host.
+    # --- download links ---
+    def _same_origin(self, url: str | httpx.URL) -> bool:
+        """True when `url` has the API base URL's scheme, host and port."""
+        return _origin(httpx.URL(url)) == _origin(httpx.URL(self._base_url))
+
+    def _link_client_kwargs(self) -> dict:
+        # The client that fetches a link is a separate one that starts with only
+        # the User-Agent. The API key is added per request, and only when that
+        # request's origin is the API's (see `_with_key`), so it never reaches
+        # another host, a redirect target included.
         return dict(headers={"User-Agent": self._headers["User-Agent"]},
                     timeout=self._timeout, proxy=self._proxy, follow_redirects=True)
+
+    def _key_hook(self):
+        """A request hook for one link fetch. It sends the key only to the API's
+        origin, and only until a hop has left it: after that no hop carries the
+        key, even one that comes back to the API's origin."""
+        left = False
+
+        def hook(req: httpx.Request) -> None:
+            nonlocal left
+            if not left and self._same_origin(req.url):
+                req.headers["X-API-Key"] = self._headers["X-API-Key"]
+            else:
+                left = True
+                req.headers.pop("X-API-Key", None)
+        return hook
+
+    def _link_error(self, resp: httpx.Response) -> TopolabError:
+        # An answer from the API itself (LINK_EXPIRED, LINK_NOT_FOUND, ...) keeps
+        # its own message and code; any other host's body may quote a signature.
+        if self._same_origin(resp.request.url):
+            return error_from_response(resp)
+        return _signed_link_error(resp)
 
     def _signed_url(self, url: str) -> str:
         return str(httpx.URL(self._base_url + "/").join(url))
@@ -86,13 +113,15 @@ class Transport:
         self._stream_with(self._sync, path, dest, error_from_response, **kw)
 
     def fetch_signed_to_file(self, url: str, dest) -> None:
-        """Stream a signed link to `dest` with a client that sends no API key."""
+        """Stream a download link to `dest`. The API key is sent only to the API's own origin."""
         url = self._signed_url(url)
+        with_key = self._key_hook()
         with _SIGNED_QUERIES.hiding() as hide, \
-                httpx.Client(**self._signed_client_kwargs(),
-                             event_hooks={"request": [lambda req: hide(str(req.url))]}) as client:
+                httpx.Client(**self._link_client_kwargs(),
+                             event_hooks={"request": [lambda req: hide(str(req.url)),
+                                                      with_key]}) as client:
             hide(url)
-            self._stream_with(client, url, dest, _signed_link_error, secret_url=url)
+            self._stream_with(client, url, dest, self._link_error, secret_url=url)
 
     def _stream_with(self, client: httpx.Client, path: str, dest, to_error,
                      secret_url: str | None = None, **kw) -> None:
@@ -171,14 +200,16 @@ class Transport:
     async def afetch_signed_to_file(self, url: str, dest) -> None:
         """Async twin of :meth:`fetch_signed_to_file`."""
         url = self._signed_url(url)
+        with_key = self._key_hook()
         with _SIGNED_QUERIES.hiding() as hide:
             async def on_request(req: httpx.Request) -> None:
                 hide(str(req.url))
+                with_key(req)
 
-            async with httpx.AsyncClient(**self._signed_client_kwargs(),
+            async with httpx.AsyncClient(**self._link_client_kwargs(),
                                          event_hooks={"request": [on_request]}) as client:
                 hide(url)
-                await self._astream_with(client, url, dest, _signed_link_error, secret_url=url)
+                await self._astream_with(client, url, dest, self._link_error, secret_url=url)
 
     async def _astream_with(self, client: httpx.AsyncClient, path: str, dest, to_error,
                             secret_url: str | None = None, **kw) -> None:
@@ -220,6 +251,13 @@ class Transport:
         if self._async is not None:
             await self._async.aclose()
         self._sync.close()
+
+
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    port = url.port
+    if port is None:
+        port = {"http": 80, "https": 443}.get(url.scheme)
+    return (url.scheme, url.host, port)
 
 
 def _signed_link_error(resp: httpx.Response) -> TopolabError:

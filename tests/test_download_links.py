@@ -1,8 +1,8 @@
 """download() and archive() through the link route (POST /v1/dataset/:table/exports).
 
 The link route answers 200 with a 10-minute signed URL, or 202 while the file is
-being prepared. The SDK fetches the signed URL with a separate client that never
-sends the API key. A server without the route (404, or 405) gets today's call to
+being prepared. The SDK fetches the link with the API key only when the link is on
+the API's own origin; a link to another host is fetched without it. A server without the route (404, or 405) gets today's call to
 the old route instead, decided on every call. 402, 403 and 5xx are raised.
 
 Shapes: the 404 body is what staging answered on 2026-11-24 for
@@ -18,7 +18,8 @@ import respx
 
 from topolab import AsyncClient, Client
 from topolab import _links
-from topolab.errors import AccessDeniedError, InsufficientCreditsError, ServerError
+from topolab.errors import (AccessDeniedError, InsufficientCreditsError, NotFoundError,
+                            ServerError, TopolabError)
 from topolab.errors import ConnectionError as TLConnectionError
 
 # Every spec states the routes the server has; the ones a spec expects untouched
@@ -101,7 +102,7 @@ def signed_route(router):
 
 # --- ready -----------------------------------------------------------------
 
-def test_download_posts_the_link_route_and_fetches_the_signed_url_without_the_key(
+def test_download_posts_the_link_route_and_fetches_a_foreign_link_without_the_key(
         tmp_path, waits, respx_mock):
     link = respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready()))
     signed = signed_route(respx_mock).mock(return_value=httpx.Response(200, content=LINK_CSV))
@@ -714,3 +715,122 @@ async def test_a_transport_error_quoting_a_redirects_signed_link_carries_no_quer
     for text in texts:
         assert "X-Amz-Signature" not in text and "c0ffee77" not in text and "R2KEY" not in text, text
     assert "https://mirror.example/x.csv" in str(exc.value)
+
+
+# --- links on the API itself carry the key -----------------------------------
+
+OWN_PATH = f"/v1/dataset/{TABLE}/exports/file"
+OWN_URL = f"{BASE}{OWN_PATH}?format=csv&bundle=file&month=2026-12&lid=tok123"
+
+
+def own_route(router):
+    return router.get(host="api.topolab.nl", path=OWN_PATH)
+
+
+def test_a_link_on_the_api_origin_is_fetched_with_the_key(tmp_path, waits, respx_mock):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=OWN_URL)))
+    own = own_route(respx_mock).mock(return_value=httpx.Response(200, content=LINK_CSV))
+    out = tmp_path / "x.csv"
+
+    client().dataset(TABLE).download(str(out), format="csv")
+
+    assert out.read_bytes() == LINK_CSV
+    sent = own.calls.last.request
+    assert sent.headers["x-api-key"] == "tlb_test_key"
+    assert str(sent.url) == OWN_URL
+
+
+def test_a_relative_link_is_resolved_against_the_api_and_carries_the_key(tmp_path, waits, respx_mock):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(
+        200, json=ready(url=OWN_URL[len(BASE):])))
+    own = own_route(respx_mock).mock(return_value=httpx.Response(200, content=LINK_CSV))
+
+    client().dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+
+    assert own.calls.last.request.headers["x-api-key"] == "tlb_test_key"
+
+
+def test_a_link_with_another_port_or_scheme_gets_no_key(tmp_path, waits, respx_mock):
+    for url in (f"http://api.topolab.nl{OWN_PATH}?lid=a", f"https://api.topolab.nl:8443{OWN_PATH}?lid=a"):
+        respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=url)))
+        hit = respx_mock.get(url=url).mock(return_value=httpx.Response(200, content=LINK_CSV))
+        client().dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+        assert "x-api-key" not in hit.calls.last.request.headers
+
+
+def test_the_documents_of_the_api_origin_carry_the_key_and_foreign_ones_do_not(
+        tmp_path, waits, respx_mock):
+    doc = f"{BASE}/v1/dataset/{TABLE}/exports/documents/columns.json?tier=standard&month=2026-12"
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(
+        url=OWN_URL, documents={"columns": doc, "notices": [
+            {"name": "licence.txt", "url": SIGNED_URL}]})))
+    own_route(respx_mock).mock(return_value=httpx.Response(200, content=LINK_CSV))
+    columns = respx_mock.get(host="api.topolab.nl", path=f"/v1/dataset/{TABLE}/exports/documents/columns.json"
+                             ).mock(return_value=httpx.Response(200, content=b"{}"))
+    notice = signed_route(respx_mock).mock(return_value=httpx.Response(200, content=b"n"))
+
+    client().dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+
+    assert columns.calls.last.request.headers["x-api-key"] == "tlb_test_key"
+    assert "x-api-key" not in notice.calls.last.request.headers
+
+
+def test_a_redirect_to_another_host_drops_the_key(tmp_path, waits, respx_mock):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=OWN_URL)))
+    own_route(respx_mock).mock(return_value=httpx.Response(
+        302, headers={"location": SIGNED_URL}))
+    signed = signed_route(respx_mock).mock(return_value=httpx.Response(200, content=LINK_CSV))
+
+    client().dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+
+    assert "x-api-key" not in signed.calls.last.request.headers
+
+
+@pytest.mark.parametrize("status,code,exc", [
+    (410, "LINK_EXPIRED", None), (404, "LINK_NOT_FOUND", NotFoundError),
+    (403, "LINK_WRONG_CALLER", AccessDeniedError), (403, "LINK_NOT_CHARGED", AccessDeniedError)])
+def test_link_refusals_are_typed_errors_with_their_code(tmp_path, waits, respx_mock, status, code, exc):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=OWN_URL)))
+    own_route(respx_mock).mock(return_value=httpx.Response(
+        status, json={"code": code, "message": "Ask for a new link."}))
+    out = tmp_path / "x.csv"
+
+    with pytest.raises(TopolabError) as err:
+        client().dataset(TABLE).download(str(out), format="csv")
+
+    assert err.value.status == status
+    assert err.value.code == code
+    assert "Ask for a new link." in str(err.value)
+    if exc:
+        assert isinstance(err.value, exc)
+    assert not out.exists()
+
+
+@pytest.mark.asyncio
+async def test_async_link_on_the_api_origin_carries_the_key_and_410_is_typed(tmp_path, waits, respx_mock):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=OWN_URL)))
+    own = own_route(respx_mock).mock(side_effect=[
+        httpx.Response(200, content=LINK_CSV),
+        httpx.Response(410, json={"code": "LINK_EXPIRED", "message": "Expired."})])
+    async with AsyncClient(api_key="tlb_test_key", base_url=BASE) as tl:
+        await tl.dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+        assert own.calls.last.request.headers["x-api-key"] == "tlb_test_key"
+        with pytest.raises(TopolabError) as err:
+            await tl.dataset(TABLE).download(str(tmp_path / "y.csv"), format="csv")
+    assert err.value.code == "LINK_EXPIRED" and err.value.status == 410
+
+
+def test_a_redirect_that_leaves_the_api_origin_and_comes_back_carries_no_key_on_the_last_hop(
+        tmp_path, waits, respx_mock):
+    respx_mock.post(LINK).mock(return_value=httpx.Response(200, json=ready(url=OWN_URL)))
+    own = own_route(respx_mock).mock(side_effect=[
+        httpx.Response(302, headers={"location": SIGNED_URL}),
+        httpx.Response(200, content=LINK_CSV)])
+    signed_route(respx_mock).mock(return_value=httpx.Response(
+        302, headers={"location": f"{BASE}{OWN_PATH}?back=1"}))
+
+    client().dataset(TABLE).download(str(tmp_path / "x.csv"), format="csv")
+
+    first, last = [c.request for c in own.calls]
+    assert first.headers["x-api-key"] == "tlb_test_key"
+    assert "x-api-key" not in last.headers

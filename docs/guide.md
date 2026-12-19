@@ -146,12 +146,16 @@ transfer never leaves a truncated file at the destination.
 
 ## How `download()` and `archive()` fetch a file
 
-Both ask the link route, `POST /v1/dataset/{table}/exports`, for a signed link
+Both ask the link route, `POST /v1/dataset/{table}/exports`, for a download link
 to the file: `download()` asks for the current month's file as it is
 (`{"format": ..., "bundle": "file"}`), `archive()` for one month's zip
 (`{"format": ..., "month": ..., "bundle": "zip"}`). The link is valid for 10
-minutes and is fetched by a separate HTTP client that sends no API key, so the
-key never reaches the storage host.
+minutes and is a URL on the API itself, so it is opened with your API key. The
+key is sent only when the link's origin (scheme, host and port) is the client's
+`base_url`; a link to any other host, or a redirect to one, is fetched without
+it, and so is every later hop once a redirect has left the API's origin. A refused link raises a typed error whose `code` is `LINK_WRONG_CALLER`,
+`LINK_NOT_CHARGED` (403), `LINK_NOT_FOUND` (404) or `LINK_EXPIRED` (410); ask
+again for a new link.
 
 - **Ready (200):** the file is fetched from the link and written to `path`.
   `download()` also writes the build's documents beside it, fetched the same
